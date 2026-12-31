@@ -57,10 +57,10 @@ function load(file) {
 	const code = `
 		${parse.toString()}
 
-		onmessage = async ({ data }) => {
+		onmessage = async ({ data: { input, rules } }) => {
 			try {
-				const text = typeof data === 'string' ? data : await data.text()
-				postMessage(parse(text))
+				const text = typeof input === 'string' ? input : await input.text()
+				postMessage(parse(text, rules))
 			} catch (error) {
 				postMessage(error.message)
 			}
@@ -139,7 +139,7 @@ function load(file) {
 		)
 		render()
 	}
-	worker.postMessage(file || sampleText)
+	worker.postMessage({ input: file || sampleText, rules: suspiciousRules })
 }
 
 function requestCount(n) {

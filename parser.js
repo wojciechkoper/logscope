@@ -1,4 +1,31 @@
-function parse(text) {
+function parse(text, rules = suspiciousRules) {
+	// Compile literal names and extensions once per file, never once per line.
+	const literal = (value) => value.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	const checks = rules.map((rule) => {
+		const patterns = []
+		if (rule.names?.length) {
+			patterns.push(
+				new RegExp('(?:^|[=/])(?:' + rule.names.map(literal).join('|') + ')(?=[/?&#;]|$)'),
+			)
+		}
+		if (rule.extensions?.length) {
+			patterns.push(
+				new RegExp('(?:' + rule.extensions.map(literal).join('|') + ')(?=[/?&#;]|$)'),
+			)
+		}
+		if (rule.pattern) patterns.push(rule.pattern)
+		const exceptions = new Set((rule.except ?? []).map((path) => path.toLowerCase()))
+
+		function matches(target) {
+			const file = target.split(/[?#]/, 1)[0]
+			// A public file can still receive a suspicious query string.
+			const subject = exceptions.has(file) ? target.slice(file.length) : target
+			return patterns.some((pattern) => pattern.test(subject))
+		}
+
+		return { ...rule, matches }
+	})
+
 	function sourceIP(obj, req, prefix) {
 		const recorded =
 			obj?.client_ip ??
@@ -76,20 +103,8 @@ function parse(text) {
 			)
 		}
 		path = path.replace(/\\/g, '/').toLowerCase()
-		const checks = [
-			[/(?:^|[=/])\.\.(?:\/|$)/, 'Path traversal'],
-			[/(?:^|[=/])\.env(?:[._-][\w.-]*)?(?=[/?&#;]|$)/, 'Environment file'],
-			[/\.ya?ml(?=[/?&#;]|$)/, 'YAML file'],
-			[/\.(?:[cm]?js|css)\.map(?=[/?&#;]|$)/, 'Source map'],
-			[/(?:^|[=/])\.(?:git|svn|hg)(?=[/?&#;]|$)/, 'Repository metadata'],
-			[
-				/(?:^|[=/])(?:\.htpasswd|\.npmrc|id_rsa|credentials\.json|\.aws\/credentials|etc\/(?:passwd|shadow))(?=[/?&#;]|$)|\.(?:pem|key)(?=[/?&#;]|$)/,
-				'Sensitive file',
-			],
-			[/\.(?:sql(?:\.gz)?|bak|sqlite3?)(?=[/?&#;]|$)/, 'Backup or database'],
-		]
-		const reasons = checks.filter(([pattern]) => pattern.test(path)).map(([, name]) => name)
-		if (!reasons.length) return
+		const hits = checks.filter((rule) => rule.matches(path))
+		if (!hits.length) return
 		const prefix = match ? match.input.slice(0, match.index) : ''
 		const ip = sourceIP(obj, req, prefix)
 		const status =
@@ -101,9 +116,11 @@ function parse(text) {
 				.slice(match.index + match[0].length)
 				.match(/^(?:\s+HTTP\/[\d.]+)?["']?\s+(\d{3})\b/i)?.[1]
 		const file = original.split(/[?#]/, 1)[0]
-		const direct = checks.slice(1).some(([pattern]) => pattern.test(file.toLowerCase()))
+		const direct = hits.filter(
+			(rule) => rule.cloudflare !== 'exclude' && rule.matches(file.toLowerCase()),
+		)
 		const rulePath =
-			direct &&
+			direct.length &&
 			/^\/[a-zA-Z0-9._~+@/-]+$/.test(file) &&
 			!file.split('/').some((part) => part === '.' || part === '..') &&
 			!file.includes('//')
@@ -113,7 +130,8 @@ function parse(text) {
 			ip,
 			rulePath,
 			original,
-			reason: reasons.join(' · '),
+			reason: hits.map((rule) => rule.reason).join(' · '),
+			preselect: direct.some((rule) => rule.cloudflare === 'select'),
 			request: [method, url, status].filter(Boolean).join(' '),
 		}
 	}

@@ -23,7 +23,7 @@ function collectPaths(rows) {
 		if (!files.has(value))
 			files.set(value, { value, reason: flag.reason, allowed: !!flag.rulePath, hits: 0 })
 		files.get(value).hits++
-		if (flag.rulePath && flag.reason !== 'Source map') selected.add(value)
+		if (flag.rulePath && flag.preselect) selected.add(value)
 	}
 	paths = [...files.values()].sort((a, b) => b.hits - a.hits)
 	$('#wide').checked = false

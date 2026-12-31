@@ -5,7 +5,61 @@ const { runInNewContext } = require('node:vm')
 const { join } = require('node:path')
 
 const source = readFileSync(join(__dirname, 'parser.js'), 'utf8')
-const parse = runInNewContext(source + '\nparse', { URL })
+const rulesSource = readFileSync(join(__dirname, 'suspicious-rules.js'), 'utf8')
+const rules = runInNewContext(rulesSource + '\nsuspiciousRules')
+const parse = runInNewContext(source + '\nparse', { URL, suspiciousRules: rules })
+
+test('Detection rules have unique labels', () => {
+	assert.equal(new Set(rules.map((rule) => rule.reason)).size, rules.length)
+})
+
+for (const rule of rules) {
+	test(rule.reason, () => {
+		const fields = [
+			'reason',
+			'names',
+			'extensions',
+			'pattern',
+			'except',
+			'cloudflare',
+			'match',
+			'ignore',
+		]
+		for (const key of Object.keys(rule))
+			assert.ok(fields.includes(key), 'Unknown field: ' + key)
+		assert.ok(rule.reason?.trim())
+		assert.ok(rule.match?.startsWith('/') && rule.ignore?.startsWith('/'))
+		assert.ok(['select', 'review', 'exclude'].includes(rule.cloudflare ?? 'review'))
+		assert.ok(!rule.pattern?.global && !rule.pattern?.sticky)
+		const check = (path) => parse('GET ' + path + ' HTTP/1.1', [rule])[0].flag
+		assert.equal(check(rule.match)?.reason, rule.reason)
+		assert.equal(check(rule.ignore), undefined)
+		for (const path of rule.except ?? []) assert.equal(check(path), undefined)
+	})
+}
+
+test('Exceptions apply only to the matching file and rule', () => {
+	const custom = [{ reason: 'Config', extensions: ['.yaml'], except: ['/public/api.yaml'] }]
+	const [allowed, nested, query] = parse(
+		'GET /public/api.yaml?v=1\nGET /admin/api.yaml\nGET /public/api.yaml?file=secret.yaml',
+		custom,
+	)
+	assert.equal(allowed.flag, undefined)
+	assert.equal(nested.flag.rulePath, '/admin/api.yaml')
+	assert.equal(nested.flag.preselect, false)
+	assert.equal(query.flag.reason, 'Config')
+	assert.equal(query.flag.rulePath, null)
+})
+
+test('Cloudflare selection is independent of labels and rule order', () => {
+	const [map, env, query] = parse(
+		'GET /app.js.map\nGET /.ENV\nGET /download?file=../.env',
+		[...rules].reverse().map((rule) => ({ ...rule, reason: 'Renamed ' + rule.reason })),
+	)
+	assert.equal(map.flag.preselect, false)
+	assert.equal(env.flag.preselect, true)
+	assert.equal(query.flag.rulePath, null)
+})
 
 test('Combined log uses the request, not the referrer, and converts the offset to UTC', () => {
 	const [row] = parse(
