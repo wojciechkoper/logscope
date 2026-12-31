@@ -1,0 +1,232 @@
+function parse(text) {
+	function sourceIP(obj, req, prefix) {
+		const recorded =
+			obj?.client_ip ??
+			obj?.clientIp ??
+			obj?.client?.ip ??
+			obj?.['client.ip'] ??
+			obj?.source?.ip ??
+			obj?.['source.ip'] ??
+			obj?.remote_addr ??
+			obj?.remoteAddr ??
+			obj?.remoteAddress ??
+			obj?.remote_ip ??
+			obj?.ip ??
+			req?.remoteIp ??
+			req?.remote_ip ??
+			req?.client_ip ??
+			req?.remoteAddress ??
+			req?.ip
+		const tagged = prefix.match(/(?:^|\s)(?:client_ip|remote_addr|remote_ip|ip)=([^\s,]+)/i)
+		const token = recorded ?? tagged?.[1] ?? prefix.trim().split(/\s+/, 1)[0]
+		if (typeof token !== 'string' || token.length > 64) return null
+		const host =
+			token.match(/^\[([a-f\d:.]+)\](?::\d+)?$/i)?.[1] ??
+			token.replace(/^([\d.]+):\d+$/, '$1')
+		if (
+			/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) &&
+			host.split('.').every((n) => Number(n) <= 255)
+		)
+			return host
+		if (host.includes(':') && /^[a-f\d:.]+$/i.test(host)) {
+			try {
+				return new URL('http://[' + host + ']/').hostname.slice(1, -1)
+			} catch {}
+		}
+		return null
+	}
+
+	function inspectRequest(obj, raw) {
+		const req = obj?.request ?? obj?.req ?? obj?.httpRequest
+		const target =
+			req?.url ??
+			req?.path ??
+			req?.requestUrl ??
+			obj?.request_uri ??
+			obj?.url?.path ??
+			obj?.url ??
+			obj?.uri ??
+			obj?.path
+		const requestLine =
+			/\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+((?:https?:\/\/|\/)[^\s"']*)/i
+		const match = obj
+			? [req, obj.message, obj.msg]
+					.find((s) => typeof s === 'string' && requestLine.test(s))
+					?.match(requestLine)
+			: raw.match(requestLine)
+		const method =
+			req?.method ??
+			req?.requestMethod ??
+			obj?.method ??
+			obj?.request_method ??
+			obj?.http?.request?.method ??
+			match?.[1]
+		const url = target ?? match?.[2]
+		if (
+			typeof url !== 'string' ||
+			(!method && !obj?.request_uri && !req && !obj?.url) ||
+			!/^(?:https?:\/\/|\/)/i.test(url)
+		)
+			return
+		const original = url.replace(/^https?:\/\/[^/]+/i, '')
+		let path = original
+		for (let i = 0; i < 2 && path.includes('%'); i++) {
+			path = path.replace(/%([0-9a-f]{2})/gi, (_, hex) =>
+				String.fromCharCode(parseInt(hex, 16)),
+			)
+		}
+		path = path.replace(/\\/g, '/').toLowerCase()
+		const checks = [
+			[/(?:^|[=/])\.\.(?:\/|$)/, 'Path traversal'],
+			[/(?:^|[=/])\.env(?:[._-][\w.-]*)?(?=[/?&#;]|$)/, 'Environment file'],
+			[/\.ya?ml(?=[/?&#;]|$)/, 'YAML file'],
+			[/(?:^|[=/])\.(?:git|svn|hg)(?=[/?&#;]|$)/, 'Repository metadata'],
+			[
+				/(?:^|[=/])(?:\.htpasswd|\.npmrc|id_rsa|credentials\.json|\.aws\/credentials|etc\/(?:passwd|shadow))(?=[/?&#;]|$)|\.(?:pem|key)(?=[/?&#;]|$)/,
+				'Sensitive file',
+			],
+			[/\.(?:sql(?:\.gz)?|bak|sqlite3?)(?=[/?&#;]|$)/, 'Backup or database'],
+		]
+		const reasons = checks.filter(([pattern]) => pattern.test(path)).map(([, name]) => name)
+		if (!reasons.length) return
+		const prefix = match ? match.input.slice(0, match.index) : ''
+		const ip = sourceIP(obj, req, prefix)
+		const status =
+			req?.status ??
+			obj?.status ??
+			obj?.statusCode ??
+			obj?.response?.status ??
+			match?.input
+				.slice(match.index + match[0].length)
+				.match(/^(?:\s+HTTP\/[\d.]+)?["']?\s+(\d{3})\b/i)?.[1]
+		const file = original.split(/[?#]/, 1)[0]
+		const direct = checks.slice(1).some(([pattern]) => pattern.test(file.toLowerCase()))
+		const rulePath =
+			direct &&
+			/^\/[a-zA-Z0-9._~+@/-]+$/.test(file) &&
+			!file.split('/').some((part) => part === '.' || part === '..') &&
+			!file.includes('//')
+				? file
+				: null
+		return {
+			ip,
+			rulePath,
+			original,
+			reason: reasons.join(' · '),
+			request: [method, url, status].filter(Boolean).join(' '),
+		}
+	}
+
+	const events = []
+	const levels = /\b(ERROR|ERR|FATAL|CRITICAL|WARN(?:ING)?|INFO|DEBUG|TRACE)\b/i
+	const stamp =
+		/^(?:\[)?((?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:\d\d)?)\]?/
+	for (const raw of text.split(/\r?\n/)) {
+		if (!raw.trim()) continue
+		let obj
+		if (raw.trimStart().startsWith('{')) {
+			try {
+				obj = JSON.parse(raw)
+			} catch {}
+		}
+		const prefix = raw.match(stamp)?.[0] || ''
+		let rest = raw.slice(prefix.length).trim()
+		const severity = rest.match(levels)?.[0]
+		if (!prefix && !obj && events.length && /^([ \t]+|Caused by:|Traceback )/.test(raw)) {
+			events.at(-1).raw += '\n' + raw
+			continue
+		}
+		const ts = obj?.timestamp ?? obj?.time ?? obj?.['@timestamp'] ?? raw.match(stamp)?.[1]
+		let time =
+			typeof ts === 'number'
+				? ts < 1e11
+					? ts * 1000
+					: ts
+				: Date.parse(
+						(/^\d\d:/.test(ts) ? '1970-01-01T' : '') + String(ts).replace(',', '.'),
+					)
+		if (!Number.isFinite(new Date(time).getTime())) time = null
+		const code = String(obj?.level ?? obj?.severity ?? severity ?? '').toUpperCase()
+		const level = /^(ERR|ERROR|FATAL|CRITICAL)$/.test(code)
+			? 'ERROR'
+			: code.startsWith('WARN')
+				? 'WARN'
+				: /^(DEBUG|TRACE)$/.test(code)
+					? 'DEBUG'
+					: code === 'INFO'
+						? code
+						: 'OTHER'
+		rest = rest.replace(
+			/^\[?(ERROR|ERR|FATAL|CRITICAL|WARNING|WARN|INFO|DEBUG|TRACE)\b\]?[: ]*/i,
+			'',
+		)
+		const tag = rest.match(/^\[([^\]]+)\]\s*/)
+		events.push({
+			raw,
+			time,
+			level,
+			flag: inspectRequest(obj, raw),
+			service: String(obj?.service ?? obj?.logger ?? tag?.[1] ?? '—'),
+			message: String(
+				obj?.message ?? obj?.msg ?? (obj ? raw : rest.slice(tag?.[0].length || 0) || raw),
+			),
+			index: events.length,
+		})
+		if (events.length > 200000) throw Error('This file exceeds the limit of 200,000 entries.')
+	}
+	if (!events.length || text.includes('\0')) throw Error('Choose a non-empty UTF-8 text file.')
+	return events
+}
+
+function example() {
+	const messages = [
+		['INFO', 'api-gateway', 'GET /api/v1/products 200 OK'],
+		['DEBUG', 'auth-service', 'Session token validated'],
+		['INFO', 'order-service', 'Order created successfully'],
+		['INFO', 'worker', 'Background job completed'],
+		['INFO', 'payment-service', 'Payment authorized successfully'],
+		['DEBUG', 'redis', 'Cache hit for product catalog'],
+		['INFO', 'api-gateway', 'POST /api/v1/checkout 201 Created'],
+		['WARN', 'worker', 'Queue processing delayed'],
+		['INFO', 'postgres', 'Connection acquired from pool'],
+	]
+	let seed = 775
+	const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+	const lines = []
+	const requests = {
+		12: 'GET /.env 403',
+		33: 'HEAD /config.yml 404',
+		34: 'GET /.git/config 403',
+		70: 'GET /backup.sql 404',
+		90: 'GET /config/settings.yaml 403',
+		108: 'GET /.env.local 404',
+		109: 'GET /download?file=../.env 403',
+		116: 'GET /.env 403',
+	}
+	for (let b = 0; b < 120; b++) {
+		const spike = Math.max(0, 1 - Math.abs(b - 86) / 7, 0.65 - Math.abs(b - 34) / 5)
+		const n = Math.floor(5 + rand() * 12 + 4 * Math.sin(b / 3) + spike * 27)
+		for (let i = 0; i < n; i++) {
+			const ts = new Date(Date.UTC(2026, 5, 12, 14, 0, b * 30 + (30 * i) / n)).toISOString()
+			const [level, service, msg] =
+				rand() < spike * 0.72 || (b === 119 && i === n - 3)
+					? ['ERROR', 'payment-service', 'Payment gateway timeout after 5000 ms']
+					: rand() < spike * 0.42
+						? ['WARN', 'order-service', 'Retrying payment request']
+						: messages[Math.floor(rand() * messages.length)]
+			const ip = [12, 33, 34, 116].includes(b)
+				? '203.0.113.42'
+				: b === 70
+					? '2001:db8::7'
+					: '198.51.100.18'
+			lines.push(
+				ts +
+					' ' +
+					(i === 0 && requests[b]
+						? 'INFO [api-gateway] client_ip=' + ip + ' ' + requests[b]
+						: level + ' [' + service + '] ' + msg),
+			)
+		}
+	}
+	return lines.join('\n')
+}

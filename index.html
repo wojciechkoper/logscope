@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'self'; worker-src blob:; connect-src 'none'; style-src 'self' 'unsafe-inline'"
+		/>
+		<title>Logscope · Log analyzer</title>
+		<link rel="stylesheet" href="style.css" />
+	</head>
+
+	<body>
+		<header>
+			<nav>
+				<strong>
+					<svg viewBox="0 0 32 32" width="32" height="32">
+						<path fill="#8587ff" d="M1 22 11 4h7L8 22zM10 28 23 4h7L17 28z" />
+						<path fill="#b9bbff" d="m20 28 7-13 4 7-3 6z" />
+					</svg>
+					Logscope
+				</strong>
+				<span class="local">
+					<i data-icon="shield"></i>
+					Local analysis
+				</span>
+				<button id="sample">Load sample</button>
+				<button id="getLog" aria-haspopup="dialog">Get access.log</button>
+				<button class="primary" id="open">
+					<i data-icon="upload"></i>
+					Open file
+				</button>
+				<input hidden id="file" type="file" accept=".txt,.log,.jsonl,.ndjson,.json" />
+			</nav>
+		</header>
+
+		<main>
+			<div id="status" role="status"></div>
+
+			<section class="heading">
+				<div class="fileicon"><i data-icon="file"></i></div>
+				<div class="name">
+					<div class="title">
+						<h1></h1>
+						<span id="badge">Sample</span>
+					</div>
+					<div id="meta"></div>
+				</div>
+				<button
+					id="download"
+					title="Download sample logs"
+					aria-label="Download sample logs"
+				>
+					<i data-icon="download"></i>
+				</button>
+				<button id="drop">
+					<i data-icon="upload"></i>
+					Drop a file here
+					<small>.log, .txt, .jsonl</small>
+				</button>
+			</section>
+
+			<div class="views" role="group" aria-label="Log view">
+				<button id="allLogs" aria-pressed="true">
+					All logs
+					<small></small>
+				</button>
+				<button id="suspicious" aria-pressed="false">
+					<i data-icon="shield"></i>
+					Suspicious requests
+					<small></small>
+				</button>
+				<button id="cloud" aria-pressed="false">Cloudflare rules</button>
+			</div>
+
+			<section id="rules" hidden>
+				<div class="panel files">
+					<div class="flex">
+						<h2>Suspicious paths</h2>
+						<button id="togglePaths">Clear all</button>
+					</div>
+					<p id="selection"></p>
+					<div id="paths"></div>
+					<div class="flex" id="pager">
+						<button id="previous">Previous</button>
+						<span id="page"></span>
+						<button id="next">Next</button>
+					</div>
+					<p>
+						Review public files before copying. Query-only matches, encoded paths and
+						ambiguous targets are listed for manual review and excluded from the
+						expression.
+					</p>
+				</div>
+				<div class="panel builder">
+					<h2>Cloudflare rule builder</h2>
+					<div class="settings">
+						<label>
+							Plan
+							<select id="plan">
+								<option>Free</option>
+								<option>Pro</option>
+								<option>Business</option>
+								<option>Enterprise</option>
+							</select>
+						</label>
+						<label>
+							Protection
+							<select id="mode">
+								<option value="rate">Temporary IP block</option>
+								<option value="instant">Block paths immediately</option>
+							</select>
+						</label>
+						<label id="durationLabel">
+							Block duration
+							<select id="duration"></select>
+						</label>
+					</div>
+					<label id="hostLabel" hidden>
+						Hostname
+						<input id="hostname" placeholder="www.example.com" autocomplete="off" />
+					</label>
+					<label id="wideLabel" hidden>
+						<input type="checkbox" id="wide" />
+						Extend the temporary IP block to the entire hostname
+					</label>
+					<p id="scope"></p>
+					<div id="outputs"></div>
+					<h2>Setup in Cloudflare</h2>
+					<ol id="steps"></ol>
+					<a id="guide" target="_blank" rel="noreferrer">Cloudflare documentation ↗</a>
+				</div>
+			</section>
+
+			<div id="logs">
+				<section class="panel activity">
+					<div class="flex">
+						<h2>Log activity</h2>
+						<button hidden id="resetTime">Clear time filter ×</button>
+						<div id="legend"></div>
+					</div>
+					<div class="plot">
+						<div id="axis"></div>
+						<div id="chart"></div>
+					</div>
+					<div id="ticks"></div>
+				</section>
+
+				<div class="tools">
+					<label>
+						<i data-icon="search"></i>
+						<input
+							id="query"
+							type="search"
+							placeholder="Search logs…"
+							aria-label="Search logs"
+						/>
+						<kbd>/</kbd>
+					</label>
+					<div id="filters"></div>
+					<button id="group" aria-pressed="false">
+						<i data-icon="group"></i>
+						Group
+					</button>
+					<button hidden id="byIP" aria-pressed="false">Group by IP</button>
+				</div>
+
+				<section class="panel table">
+					<div class="grid columns">
+						<button id="sort">Time ↓</button>
+						<span id="levelLabel">Level</span>
+						<span hidden id="ipLabel">Source IP</span>
+						<span id="serviceLabel">Service</span>
+						<span id="messageLabel">Message</span>
+					</div>
+					<div id="scroll"><div id="rows"></div></div>
+					<footer>
+						<span id="count"></span>
+						<span>Click an entry to see surrounding logs</span>
+					</footer>
+				</section>
+			</div>
+		</main>
+
+		<dialog>
+			<div class="flex">
+				<h2>Entry details</h2>
+				<button id="close" aria-label="Close">✕</button>
+			</div>
+			<div id="reason" hidden></div>
+			<pre></pre>
+			<h3></h3>
+			<div id="context"></div>
+		</dialog>
+
+		<dialog id="logHelp" aria-labelledby="helpTitle">
+			<div class="flex">
+				<h2 id="helpTitle">Get your access log</h2>
+				<form method="dialog"><button aria-label="Close guide">✕</button></form>
+			</div>
+			<p>
+				Choose your web server. These are common Linux paths. If your site uses a different
+				log file, replace the path in the command.
+			</p>
+			<label>
+				Web server
+				<select id="serverType">
+					<option value="/var/log/nginx/access.log">Nginx</option>
+					<option value="/var/log/apache2/access.log">Apache · Debian / Ubuntu</option>
+					<option value="/var/log/httpd/access_log">Apache · RHEL / Fedora</option>
+				</select>
+			</label>
+
+			<h3>Download to your computer</h3>
+			<p>
+				Open Terminal on your Mac or Linux computer in the folder where you want to save the
+				file. Replace
+				<code>user@example.com</code>
+				with your SSH username and server address. Choose a new filename if access.log
+				already exists.
+			</p>
+			<div class="command">
+				<code id="scp"></code>
+				<button>Copy</button>
+			</div>
+
+			<h3>Download only the last 10,000 lines</h3>
+			<p>
+				For large logs, run this instead on your computer. Reduce the line count if the file
+				still exceeds 25 MB.
+			</p>
+			<div class="command">
+				<code id="tail"></code>
+				<button>Copy</button>
+			</div>
+
+			<h3>Make a private copy on the server</h3>
+			<p>
+				If you get “Permission denied” and have sudo access, run this in your SSH session.
+				It saves a private copy in your home directory.
+			</p>
+			<div class="command">
+				<code id="localCopy"></code>
+				<button>Copy</button>
+			</div>
+			<p>
+				Then run this on your computer to download the copy. Remove the server copy when you
+				no longer need it.
+			</p>
+			<div class="command">
+				<code>scp user@example.com:logscope-access.log ./access.log</code>
+				<button>Copy</button>
+			</div>
+			<p>
+				Drag the downloaded file into Logscope or choose
+				<b>Open file</b>
+				. Logs stay in your browser.
+			</p>
+		</dialog>
+		<div hidden id="overlay">Drop a file to analyze logs</div>
+
+		<script src="parser.js"></script>
+		<script src="rules.js"></script>
+		<script src="app.js"></script>
+	</body>
+</html>
