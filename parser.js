@@ -80,6 +80,7 @@ function parse(text) {
 			[/(?:^|[=/])\.\.(?:\/|$)/, 'Path traversal'],
 			[/(?:^|[=/])\.env(?:[._-][\w.-]*)?(?=[/?&#;]|$)/, 'Environment file'],
 			[/\.ya?ml(?=[/?&#;]|$)/, 'YAML file'],
+			[/\.(?:[cm]?js|css)\.map(?=[/?&#;]|$)/, 'Source map'],
 			[/(?:^|[=/])\.(?:git|svn|hg)(?=[/?&#;]|$)/, 'Repository metadata'],
 			[
 				/(?:^|[=/])(?:\.htpasswd|\.npmrc|id_rsa|credentials\.json|\.aws\/credentials|etc\/(?:passwd|shadow))(?=[/?&#;]|$)|\.(?:pem|key)(?=[/?&#;]|$)/,
@@ -117,12 +118,50 @@ function parse(text) {
 		}
 	}
 
+	// Common and Combined access logs, optionally prefixed by the virtual host.
+	const accessLine =
+		/^\s*(?:(\S+)\s+)?(\S+)\s+\S+\s+\S+\s+\[(\d{2})\/([A-Za-z]{3})\/(\d{4}):(\d\d:\d\d:\d\d) ([+-]\d\d)(\d\d)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(\d+|-)(?:\s|$)/
+	const months = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ')
+
+	function parseAccess(raw, match, index) {
+		const [, host, client, day, mon, year, clock, offset, minutes, request, status, bytes] =
+			match
+		const month = String(months.indexOf(mon.toLowerCase()) + 1).padStart(2, '0')
+		const time = Date.parse(
+			year + '-' + month + '-' + day + 'T' + clock + offset + ':' + minutes,
+		)
+		const ip = sourceIP(null, null, client)
+		const [, method, target] = request.match(/^(\S+)\s+(\S+)/) || []
+		const flag = inspectRequest({ method, path: target, status, ip }, request)
+		return {
+			raw,
+			index,
+			ip,
+			status,
+			flag,
+			target,
+			host,
+			bytes: bytes === '-' ? null : Number(bytes),
+			time: Number.isFinite(time) ? time : null,
+			level: /^[1-5]/.test(status) ? status[0] + 'xx' : 'OTHER',
+			service: ip || client,
+			message: request.replace(/\s+HTTP\/[\d.]+$/, ''),
+		}
+	}
+
 	const events = []
 	const levels = /\b(ERROR|ERR|FATAL|CRITICAL|WARN(?:ING)?|INFO|DEBUG|TRACE)\b/i
 	const stamp =
 		/^(?:\[)?((?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:\d\d)?)\]?/
 	for (const raw of text.split(/\r?\n/)) {
 		if (!raw.trim()) continue
+		const access = raw.match(accessLine)
+		if (access) {
+			events.push(parseAccess(raw, access, events.length))
+			if (events.length > 200000)
+				throw Error('This file exceeds the limit of 200,000 entries.')
+			continue
+		}
 		let obj
 		if (raw.trimStart().startsWith('{')) {
 			try {

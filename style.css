@@ -203,19 +203,24 @@ h2 {
 	font-weight: 600;
 }
 
-.ERROR {
+.ERROR,
+[class~='5xx'] {
 	--c: #ff717f;
 }
-.WARN {
+.WARN,
+[class~='4xx'] {
 	--c: #ffb65c;
 }
-.INFO {
+.INFO,
+[class~='3xx'] {
 	--c: #8187ff;
 }
-.DEBUG {
+.DEBUG,
+[class~='2xx'] {
 	--c: #53c9c4;
 }
-.OTHER {
+.OTHER,
+[class~='1xx'] {
 	--c: #98a3b5;
 }
 
@@ -983,5 +988,31 @@ p {
 
 	.tools:has(#byIP:not([hidden])) label {
 		min-width: 100%;
+	}
+}
+
+#httpDetails {
+	color: var(--muted);
+	line-height: 1.6;
+	margin: 12px 0;
+	overflow-wrap: anywhere;
+}
+
+.access .service {
+	color: #abc2ff;
+}
+
+@media (max-width: 740px) {
+	.access .grid {
+		grid-template-columns: 48px minmax(100px, 1fr) 1.5fr 10px;
+	}
+
+	.access :is(time, #sort) {
+		display: none;
+	}
+
+	.access .service,
+	.access .columns #serviceLabel {
+		display: block;
 	}
 }

@@ -42,7 +42,9 @@ let byIP = false,
 	attemptsDesc = true
 let flagged = [],
 	reviewing = false
-const levels = ['ERROR', 'WARN', 'INFO', 'DEBUG', 'OTHER']
+let accessLog = false
+const sourceAddress = (row) => row.ip ?? row.flag?.ip
+const levels = ['5xx', '4xx', '3xx', '2xx', '1xx', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'OTHER']
 
 function load(file) {
 	worker?.terminate()
@@ -77,6 +79,7 @@ function load(file) {
 			return
 		}
 		data = result
+		accessLog = data.every((row) => row.status)
 		flagged = data.filter((r) => r.flag)
 		reviewing = false
 		byIP = false
@@ -99,6 +102,7 @@ function load(file) {
 		const date = (t) =>
 			new Date(t).toLocaleDateString('en-US', { timeZone: 'UTC', dateStyle: 'medium' })
 		$('#meta').textContent =
+			(accessLog ? 'HTTP access log · ' : '') +
 			entries(data.length) +
 			(times.length
 				? '  ·  ' +
@@ -138,24 +142,42 @@ function load(file) {
 	worker.postMessage(file || sampleText)
 }
 
+function requestCount(n) {
+	const noun = reviewing ? 'attempt' : 'request'
+	return fmt(n) + ' ' + noun + (n === 1 ? '' : 's')
+}
+
 function render() {
 	const q = $('#query').value.toLowerCase()
 	const source = reviewing ? flagged : data
 	$('#allLogs').setAttribute('aria-pressed', !reviewing)
 	$('#suspicious').setAttribute('aria-pressed', reviewing)
-	$('#byIP').hidden = $('#ipLabel').hidden = !reviewing
+	$('#byIP').hidden = !reviewing && !accessLog
+	$('#ipLabel').hidden = !reviewing && !byIP
+	$('.table').classList.toggle('access', accessLog && !reviewing && !byIP)
+	$('#levelLabel').textContent = accessLog ? 'Status' : 'Level'
 	$('#byIP').setAttribute('aria-pressed', byIP)
-	$('.table').classList.toggle('requests', reviewing)
+	$('.table').classList.toggle('requests', reviewing || byIP)
 	$('.table').classList.toggle('byIP', byIP)
 	$('#levelLabel').hidden = byIP
-	$('#serviceLabel').textContent = byIP ? 'Targets' : reviewing ? 'Reason' : 'Service'
-	$('#messageLabel').textContent = byIP ? 'Latest request' : reviewing ? 'Request' : 'Message'
+	$('#serviceLabel').textContent = byIP
+		? 'Targets'
+		: reviewing
+			? 'Reason'
+			: accessLog
+				? 'Source IP'
+				: 'Service'
+	$('#messageLabel').textContent = byIP
+		? 'Latest request'
+		: reviewing || accessLog
+			? 'Request'
+			: 'Message'
 
 	const matches = source.filter(
 		(r) =>
 			!q ||
 			r.raw.toLowerCase().includes(q) ||
-			r.flag?.ip?.includes(q) ||
+			sourceAddress(r)?.includes(q) ||
 			r.flag?.reason.toLowerCase().includes(q),
 	)
 	const bins = Array.from({ length: 120 }, () => ({ total: 0 }))
@@ -179,8 +201,9 @@ function render() {
 			bar.title =
 				(b.first ? clock(b.first.time) + ' · ' : '') +
 				entries(b.total) +
-				' · ERROR ' +
-				(b.ERROR || 0)
+				(accessLog
+					? ' · 4xx ' + (b['4xx'] || 0) + ' · 5xx ' + (b['5xx'] || 0)
+					: ' · ERROR ' + (b.ERROR || 0))
 			bar.setAttribute('aria-label', bar.title)
 
 			for (const l of levels)
@@ -225,10 +248,10 @@ function render() {
 		const groups = new Map()
 		for (const r of visible) {
 			const key = byIP
-				? (r.flag.ip ?? r.index)
+				? (sourceAddress(r) ?? r.index)
 				: JSON.stringify([
 						r.service,
-						r.level,
+						r.status ?? r.level,
 						reviewing ? r.flag.request : r.message,
 						reviewing ? r.flag.ip : null,
 					])
@@ -238,14 +261,16 @@ function render() {
 		visible = [...groups.values()]
 		if (byIP) {
 			for (const row of visible)
-				row.targets = new Set(row.items.map((item) => item.flag.original)).size
+				row.targets = new Set(
+					row.items.map((item) => item.target ?? item.flag?.original ?? item.message),
+				).size
 			visible.sort((a, b) => (attemptsDesc ? -1 : 1) * (a.items.length - b.items.length))
 		}
 	}
 
 	$('#group').setAttribute('aria-pressed', grouped)
 	$('#sort').textContent = byIP
-		? 'Attempts ' + (attemptsDesc ? '↓' : '↑')
+		? (reviewing ? 'Attempts ' : 'Requests ') + (attemptsDesc ? '↓' : '↑')
 		: 'Time ' + (desc ? '↓' : '↑')
 	$('#count').textContent =
 		(grouped ? fmt(visible.length) + (visible.length === 1 ? ' group · ' : ' groups · ') : '') +
@@ -253,18 +278,17 @@ function render() {
 		' of ' +
 		entries(source.length)
 	if (byIP) {
-		const unknown = visible.filter((r) => !r.flag.ip).length
+		const unknown = visible.filter((r) => !sourceAddress(r)).length
 		const known = visible.length - unknown
 		$('#count').textContent =
 			fmt(known) +
 			(known === 1 ? ' IP' : ' IPs') +
 			' · ' +
-			fmt(total) +
-			(total === 1 ? ' attempt' : ' attempts') +
+			requestCount(total) +
 			(unknown ? ' · ' + fmt(unknown) + ' without IP' : '')
 	}
 	$('footer span:last-child').textContent = byIP
-		? 'Click an IP to see its attempts'
+		? 'Click an IP to see its requests'
 		: 'Click an entry to see surrounding logs'
 
 	$('#scroll').scrollTop = 0
@@ -277,17 +301,18 @@ function draw() {
 		start = Math.max(0, Math.floor(box.scrollTop / 44) - 4)
 	const rows = visible.slice(start, start + Math.ceil(box.clientHeight / 44) + 9).map((r, i) => {
 		const row = el('button', 'grid entry')
+		if (r.status) row.title = (r.ip || 'Unknown') + ' · ' + r.status + ' · ' + r.message
 		row.style.top = (start + i) * 44 + 'px'
-		const message = reviewing ? r.flag.request : r.message
+		const message = reviewing ? r.flag.request : byIP ? r.message + ' · ' + r.status : r.message
 		if (byIP) row.append(el('span', 'attempts', fmt(r.items.length)))
-		else row.append(el('time', '', clock(r.time)), el('b', r.level, r.level))
-		if (reviewing) row.append(el('span', 'ip', r.flag.ip || 'Unknown'))
+		else row.append(el('time', '', clock(r.time)), el('b', r.level, r.status ?? r.level))
+		if (reviewing || byIP) row.append(el('span', 'ip', sourceAddress(r) || 'Unknown'))
 		const summary = byIP ? fmt(r.targets) : reviewing ? r.flag.reason : r.service
 		const msg = el('span', 'msg', (grouped ? '×' + r.items.length + '  ' : '') + message)
 		row.append(el('span', 'service', summary), msg, el('span', 'arrow', '›'))
 		if (reviewing) {
 			row.classList.add('flagged')
-			row.title = (r.flag.ip || 'Unknown') + ' · ' + r.flag.reason + ' · ' + message
+			row.title = (sourceAddress(r) || 'Unknown') + ' · ' + r.flag.reason + ' · ' + message
 			msg.dataset.reason = r.flag.reason
 		}
 		row.onclick = () => details(r)
@@ -311,16 +336,25 @@ function draw() {
 function details(r) {
 	const ipGroup = byIP && r.items
 	$('dialog h2').textContent = ipGroup
-		? (r.flag.ip || 'Unknown IP') +
-			' · ' +
-			fmt(r.items.length) +
-			(r.items.length === 1 ? ' attempt' : ' attempts')
+		? (sourceAddress(r) || 'Unknown IP') + ' · ' + requestCount(r.items.length)
 		: 'Entry details'
 	$('#reason').hidden = !r.flag
 	$('#reason').textContent = r.flag
 		? r.flag.reason +
 			' · This request matched a rule. Check the response before assuming data was exposed.'
 		: ''
+	$('#httpDetails').hidden = !r.status
+	if (r.status) {
+		$('#httpDetails').textContent = [
+			r.time === null ? null : new Date(r.time).toISOString(),
+			r.ip,
+			r.host,
+			'HTTP ' + r.status,
+			r.bytes === null ? null : fmt(r.bytes) + ' bytes',
+		]
+			.filter(Boolean)
+			.join(' · ')
+	}
 	$('pre').textContent = r.raw
 	$('h3').textContent = r.items ? 'Occurrences (up to 100)' : 'Surrounding entries'
 	$('#context').replaceChildren(
